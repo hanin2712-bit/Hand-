@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>خيوط الضوء بين اليدين</title>
+<style>
+  html,body{margin:0;height:100%;background:#0b0d12;color:#eef2f7;font-family:system-ui,"Segoe UI",Tahoma,sans-serif;overflow:hidden}
+  canvas{position:fixed;inset:0;width:100%;height:100%}
+  video{position:fixed;width:2px;height:2px;opacity:0;pointer-events:none}
+  #panel{position:fixed;top:16px;right:16px;background:#0b0d12cc;border-radius:10px;padding:10px 14px;font-size:15px;line-height:1.9;min-width:150px}
+  #panel div{display:flex;justify-content:space-between;gap:20px}
+  #panel b{color:#5ff0d0}
+  #start{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:18px;text-align:center;padding:24px;background:#0b0d12}
+  #start h1{margin:0;font-size:28px}
+  #start p{margin:0;max-width:32em;line-height:1.8;color:#b9c3d0}
+  button{font:inherit;font-size:18px;padding:12px 30px;border:0;border-radius:10px;background:#5ff0d0;color:#06231d;cursor:pointer}
+  button:disabled{opacity:.5}
+  #start[hidden]{display:none}
+</style>
+</head>
+<body>
+<video id="video" playsinline muted></video>
+<canvas id="canvas"></canvas>
+<div id="panel">
+  <div><span>الأيدي</span><b id="count">0</b></div>
+  <div><span>إطار/ثانية</span><b id="fps">0</b></div>
+  <div><span>الحركة</span><b id="gesture">-</b></div>
+</div>
+<div id="start">
+  <h1>خيوط الضوء بين اليدين</h1>
+  <p id="msg">اضغط «ابدأ» واسمح باستخدام الكاميرا، ثم ارفع يديك أمامها. الصورة تُعالَج على جهازك ولا تُرسَل إلى أي مكان.</p>
+  <button id="go">ابدأ</button>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+// ===== إعدادات يمكنك تغييرها =====
+const COLORS = ['#38d6ff', '#4dff88', '#ffe14d', '#ff9a3d', '#ff5de4']; // من الإبهام إلى الخنصر
+const HAND_COLORS = ['#5ff0d0', '#ff5d73']; // لون هيكل كل يد
+const LINE_WIDTH = 4;       // سماكة الخيوط
+const SPARKS = 2;           // عدد الشرارات من كل إصبع في كل إطار
+const DARKEN = 0.35;        // تعتيم صورة الكاميرا: 0 بلا تعتيم، 1 أسود
+// =================================
+
+const TIPS = [4, 8, 12, 16, 20];
+const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+               [9,13],[13,14],[14,15],[15,16],[13,17],[17,18],[18,19],[19,20],[0,17]];
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+let handsNow = [], sparks = [], frames = 0, lastFps = performance.now();
+
+function resize(){ canvas.width = innerWidth; canvas.height = innerHeight; }
+addEventListener('resize', resize); resize();
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+function gestureOf(h){
+  const up = [8,12,16,20].map(t => dist(h[t], h[0]) > dist(h[t-2], h[0]) * 1.1);
+  const n = up.filter(Boolean).length;
+  if (n === 0) return 'قبضة';
+  if (n === 4) return 'كف مفتوح';
+  if (up[0] && up[1] && n === 2) return 'علامة النصر';
+  if (up[0] && n === 1) return 'إشارة';
+  return n + ' أصابع';
+}
+
+function glowLine(a, b, color, width){
+  ctx.strokeStyle = color; ctx.shadowColor = color; ctx.shadowBlur = 18; ctx.lineWidth = width;
+  ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  ctx.shadowBlur = 0; ctx.strokeStyle = '#ffffffcc'; ctx.lineWidth = width / 3;
+  ctx.stroke();
+}
+
+function draw(){
+  const W = canvas.width, H = canvas.height, vw = video.videoWidth, vh = video.videoHeight;
+  const s = Math.max(W / vw, H / vh), dw = vw * s, dh = vh * s, ox = (W - dw) / 2, oy = (H - dh) / 2;
+
+  // صورة الكاميرا معكوسة كالمرآة
+  ctx.save(); ctx.translate(W, 0); ctx.scale(-1, 1);
+  ctx.drawImage(video, ox, oy, dw, dh); ctx.restore();
+  ctx.fillStyle = `rgba(5,8,15,${DARKEN})`; ctx.fillRect(0, 0, W, H);
+
+  const pts = handsNow.map(h => h.map(p => ({ x: W - (ox + p.x * dw), y: oy + p.y * dh })));
+  pts.sort((a, b) => a[0].x - b[0].x);
+  ctx.lineCap = 'round';
+
+  pts.forEach((h, i) => {
+    ctx.strokeStyle = HAND_COLORS[i]; ctx.lineWidth = 2;
+    ctx.beginPath();
+    for (const [a, b] of BONES){ ctx.moveTo(h[a].x, h[a].y); ctx.lineTo(h[b].x, h[b].y); }
+    ctx.stroke();
+    TIPS.forEach((t, f) => {
+      for (let k = 0; k < SPARKS; k++){
+        const ang = Math.random() * 6.283, v = 1 + Math.random() * 4;
+        sparks.push({ x: h[t].x, y: h[t].y, vx: Math.cos(ang) * v, vy: Math.sin(ang) * v, life: 1, c: COLORS[f] });
+      }
+    });
+  });
+
+  ctx.globalCompositeOperation = 'lighter';
+  if (pts.length === 2) TIPS.forEach((t, f) => glowLine(pts[0][t], pts[1][t], COLORS[f], LINE_WIDTH));
+  sparks = sparks.filter(p => p.life > 0);
+  for (const p of sparks){
+    ctx.globalAlpha = p.life; ctx.strokeStyle = p.c; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - p.vx * 3, p.y - p.vy * 3); ctx.stroke();
+    p.x += p.vx; p.y += p.vy; p.vy += 0.1; p.life -= 0.04;
+  }
+  ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
+
+  $('count').textContent = pts.length;
+  $('gesture').textContent = pts.length ? pts.map(gestureOf).join(' / ') : '-';
+  frames++;
+  const now = performance.now();
+  if (now - lastFps > 1000){ $('fps').textContent = Math.round(frames * 1000 / (now - lastFps)); frames = 0; lastFps = now; }
+}
+
+$('go').onclick = async () => {
+  $('go').disabled = true; $('msg').textContent = 'جارٍ تشغيل الكاميرا وتحميل نموذج تتبع اليد…';
+  try {
+    if (!navigator.mediaDevices) throw { name: 'Insecure' };
+    if (typeof Hands === 'undefined') throw { name: 'NoLib' };
+    video.srcObject = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720, facingMode: 'user' } });
+    await video.play();
+    const hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}` });
+    hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.6, minTrackingConfidence: 0.5 });
+    hands.onResults(r => { handsNow = r.multiHandLandmarks || []; });
+    await hands.send({ image: video });
+    $('start').hidden = true;
+    const loop = async () => { await hands.send({ image: video }); draw(); requestAnimationFrame(loop); };
+    loop();
+  } catch (e) {
+    console.error(e);
+    $('msg').textContent = {
+      NotAllowedError: 'لم يُسمح باستخدام الكاميرا. اسمح بها من إعدادات المتصفح ثم حاول مجدداً.',
+      NotFoundError: 'لم أجد كاميرا متصلة بهذا الجهاز.',
+      NotReadableError: 'الكاميرا مستخدمة في برنامج آخر. أغلقه ثم حاول مجدداً.',
+      Insecure: 'المتصفح يمنع الكاميرا هنا. افتح الصفحة من رابط https أو من متصفح Chrome على الكمبيوتر.',
+      NoLib: 'تعذّر تحميل مكتبة تتبع اليد. تأكد من اتصال الإنترنت ثم أعد تحميل الصفحة.'
+    }[e.name] || 'حدث خطأ أثناء التشغيل. أعد تحميل الصفحة وحاول مجدداً.';
+    $('go').disabled = false;
+  }
+};
+</script>
+</body>
+</html>
